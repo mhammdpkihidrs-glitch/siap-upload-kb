@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Siap-Upload KB</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>Siap-Upload KB</h1>
+      <p>Kompres gambar massal sesuai target ukuran KB, langsung di browser tanpa upload ke server.</p>
+    </header>
+
+    <!-- Area upload: drag-and-drop dan tombol pilih file -->
+    <section id="dropZone" class="drop-zone">
+      <p>Tarik dan lepas gambar ke sini, atau</p>
+      <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp" multiple hidden>
+      <label for="fileInput" class="btn-upload">Pilih Gambar</label>
+      <small>Mendukung JPG, PNG, WebP (1 KB = 1024 byte). File .heic belum didukung.</small>
+    </section>
+
+    <!-- Panel pengaturan kompresi -->
+    <section class="controls">
+      <div class="field">
+        <label for="targetKbInput">Target maksimal (KB)</label>
+        <div class="presets">
+          <button type="button" class="preset-btn" data-kb="100">100 KB</button>
+          <button type="button" class="preset-btn active" data-kb="200">200 KB</button>
+          <button type="button" class="preset-btn" data-kb="500">500 KB</button>
+          <button type="button" class="preset-btn" data-kb="1024">1 MB</button>
+        </div>
+        <input type="number" id="targetKbInput" min="20" max="5000" value="200">
+      </div>
+
+      <div class="field">
+        <label for="formatSelect">Format output</label>
+        <select id="formatSelect">
+          <option value="original">Asli</option>
+          <option value="image/webp">WebP (paling hemat)</option>
+          <option value="image/jpeg">JPG</option>
+          <option value="image/png">PNG (lossless)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="prefixInput">Awalan nama file (opsional)</label>
+        <input type="text" id="prefixInput" placeholder="misal: dokumen">
+      </div>
+
+      <div class="field checkbox-field">
+        <input type="checkbox" id="stripExifCheckbox" checked>
+        <label for="stripExifCheckbox">Tetap bersihkan metadata EXIF walau ukuran sudah kecil</label>
+      </div>
+    </section>
+
+    <!-- Tombol aksi (nonaktif dulu sebelum ada file) -->
+    <section class="actions">
+      <button type="button" id="processBtn" disabled>Proses Semua</button>
+      <button type="button" id="downloadZipBtn" disabled>Unduh ZIP</button>
+      <button type="button" id="resetBtn" disabled>Reset</button>
+    </section>
+
+    <p id="statusText" class="status" aria-live="polite"></p>
+
+    <!-- Daftar pratinjau gambar -->
+    <section id="previewList" class="preview-list"></section>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>

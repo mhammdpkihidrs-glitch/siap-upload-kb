@@ -61,7 +61,7 @@ function addFiles(fileList) {
   renderList();
 }
 
-// --- Mesin Kompresi Canvas & Binary Search ---
+// Kompresi gambar
 
 function canvasToBlob(canvas, mimeType, quality) {
   return new Promise((resolve, reject) => {
@@ -79,7 +79,7 @@ async function loadImageSource(file) {
       const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
       return { source: bmp, width: bmp.width, height: bmp.height, close: () => bmp.close() };
     } catch (_) {
-      // Fallback ke <img> bila browser gagal decode lewat createImageBitmap
+      // Fallback pakai tag img
     }
   }
   const tmpUrl = URL.createObjectURL(file);
@@ -150,7 +150,7 @@ async function compressFile(file, targetBytes, outputFormat, stripExif) {
   const targetMime = outputFormat === 'original' ? file.type : outputFormat;
   const sameFormat = targetMime === file.type;
 
-  // Pre-check: pakai file asli jika sudah <= target, format sama, & EXIF tidak wajib dihapus
+  // Skip kalau ukuran sudah masuk target & format sama
   if (file.size <= targetBytes && sameFormat && !stripExif) {
     return { blob: file, mimeType: file.type, hitTarget: true, exifStripped: false, note: 'Pakai file asli' };
   }
@@ -202,7 +202,7 @@ async function compressFile(file, targetBytes, outputFormat, stripExif) {
   }
 }
 
-// --- TAHAP 3: Sanitasi Prefix, Deduplikasi Nama, & Ekspor ZIP ---
+// Rename file & bikin ZIP
 
 function sanitizePrefix(raw) {
   return raw
@@ -371,7 +371,7 @@ downloadZipBtn.addEventListener('click', async () => {
       zip.file(uniqueName, it.result.blob);
     });
 
-    // Pakai STORE agar ZIP instan: JPG/PNG/WebP sudah terkompresi
+    // Pakai STORE biar cepat, file gambar sudah terkompresi
     const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
     const zipUrl = URL.createObjectURL(zipBlob);
     const zipName = prefix ? `${prefix}-siap-upload.zip` : 'siap-upload-kb.zip';

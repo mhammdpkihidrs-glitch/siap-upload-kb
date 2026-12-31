@@ -1,53 +1,44 @@
 # Siap-Upload KB
 
-Kompresor gambar massal berbasis browser yang berfokus pada **target ukuran maksimal dalam KB** (`1 KB = 1024 byte`), bukan sekadar slider persentase kualitas. Seluruh proses berjalan 100% lokal di perangkat pengguna tanpa server dan tetap berfungsi offline.
+Alat kecil buat ngecilin ukuran foto langsung di browser sampai pas di bawah batas KB tertentu (misal 100 KB atau 200 KB). Dibikin gara-gara sering ketemu form upload dokumen yang rewel soal batas ukuran file, tapi males kalau harus upload foto pribadi ke situs kompres online.
 
-## Fitur Utama
+Semua prosesnya jalan lokal di browser, jadi file nggak dikirim ke server mana pun dan tetap bisa dipakai offline.
 
-- **Target Ukuran KB Akurat:** Preset cepat (`100 KB`, `200 KB`, `500 KB`, `1 MB`) atau input manual `20`–`5000` KB.
-- **Konversi Format:** Pertahankan format asli atau ubah ke **WebP**, **JPG**, atau **PNG**.
-- **Pembersihan Metadata EXIF:** Re-encode lewat Canvas otomatis menghapus metadata EXIF; tersedia opsi untuk tetap membersihkan EXIF walau ukuran file sudah di bawah target.
-- **Ganti Nama Massal & Unduh ZIP:** Awalan nama otomatis dibersihkan dari karakter terlarang dan diberi nomor urut (`prefix-01.webp`, `02`, dst.), lengkap dengan unduhan ZIP satu klik via `vendor/jszip.min.js` lokal.
-- **Local-First & Offline:** Tidak ada file yang dikirim ke internet; berjalan langsung dari protokol `file://` maupun static hosting (misal GitHub Pages).
+Coba langsung: https://mhammdpkihidrs-glitch.github.io/siap-upload-kb/
 
-## Cara Menjalankan
+## Yang bisa dilakukan
 
-1. Unduh atau clone repositori ini.
-2. Buka `index.html` langsung di browser modern (Chrome, Edge, Firefox, dll.).
-3. Tarik dan lepas gambar JPG, PNG, atau WebP (atau klik **Pilih Gambar**).
-4. Atur target KB, format output, dan awalan nama file (opsional), lalu klik **Proses Semua**.
-5. Unduh satu per satu atau klik **Unduh ZIP**.
+- Set batas maksimal ukuran file (preset 100 KB, 200 KB, 500 KB, 1 MB, atau ketik manual 20-5000 KB; hitungan pakai 1 KB = 1024 byte).
+- Tetap pakai format asli atau ubah ke WebP, JPG, atau PNG.
+- Hapus metadata EXIF otomatis karena gambar digambar ulang lewat Canvas. Ada opsi centang kalau mau tetap bersihin EXIF walau ukuran file sudah kecil.
+- Kasih awalan nama file biar rapi (jadinya `awalan-01.webp`, `02`, dst.). Spasi dan karakter aneh otomatis dirapikan.
+- Download satu per satu atau sekaligus jadi satu file ZIP lewat `vendor/jszip.min.js` lokal.
 
-## Keputusan Teknis & Penanganan Edge Case
+## Cara pakai
 
-- **Binary Search Kualitas (`binarySearchQuality`):** Untuk JPG dan WebP, kualitas dicari antara `0.10`–`0.95` (maksimal 7 iterasi setelah cek awal `0.95`) dengan *early exit* saat ukuran sudah menyentuh minimal `92%` dari target agar hasil tetap tajam tanpa encode berlebih.
-- **Fallback Downscale & PNG Lossless:** Browser mengabaikan parameter *quality* pada PNG, dan beberapa foto juga masih melewati target meski di kualitas `0.10`. Saat itu terjadi, dimensi gambar diperkecil bertahap dengan faktor `0.85x` (maksimal 5 tahap, berhenti bila sisi terpanjang di bawah `320 px`) sambil tetap menyimpan `minBlob` terkecil yang pernah tercapai.
-- **Latar Putih untuk PNG → JPG:** Konversi gambar transparan ke JPEG mengisi latar `#FFFFFF` agar area transparan tidak berubah hitam.
-- **Orientasi Foto HP:** Decode memprioritaskan `createImageBitmap(..., { imageOrientation: 'from-image' })` dengan fallback ke elemen `<img>` agar foto potret tidak miring.
-- **Validasi Upload Ganda:** Atribut `accept` pada `<input type="file">` dilewati saat *drag-and-drop*, sehingga tipe file kembali difilter di JavaScript (file non-gambar dan `.heic`/`.heif` ditolak dengan pesan jelas).
-- **Sanitasi & Deduplikasi Nama di ZIP:** Awalan nama disanitasi agar aman di sistem file, dan nama yang sama otomatis diberi akhiran `-2`, `-3`, dst. lewat `Set` supaya JSZip tidak saling menimpa file secara diam-diam.
-- **Mode `STORE` di JSZip:** File JPG, PNG, dan WebP sudah terkompresi; penggunaan `compression: 'STORE'` membuat pembungkusan ZIP jauh lebih cepat tanpa membuang waktu CPU.
-- **Pencegahan Memory Leak & XSS:** `bmp.close()` dipanggil di blok `finally`, `URL.revokeObjectURL()` dijalankan saat re-proses/reset (dan ditunda 1 detik setelah unduh ZIP agar download sempat mulai), serta seluruh daftar kartu dibuat via `createElement` + `textContent`.
+1. Buka link di atas, atau download repo ini lalu buka `index.html` langsung di browser.
+2. Tarik dan lepas gambar (JPG, PNG, atau WebP), atau klik tombol pilih gambar.
+3. Atur target KB, format output, dan awalan nama kalau perlu, lalu klik **Proses Semua**.
+4. Kalau sudah selesai, klik **Unduh** per file atau **Unduh ZIP**.
 
-## Keterbatasan Saat Ini
+## Catatan teknis
 
-- Format `.heic`/`.heif` belum didukung.
-- Peringatan performa ditampilkan bila antrean lebih dari 25 file karena seluruh proses berjalan di memori tab browser.
-- Jika target terlalu ekstrem untuk gambar yang sudah sangat kecil atau berformat PNG, aplikasi akan menampilkan hasil terkecil yang tercapai secara jujur tanpa memaksa gagal diam-diam.
+- Untuk JPG dan WebP, pencarian kualitas pakai binary search (rentang `0.10` sampai `0.95`, maksimal 7 iterasi setelah cek awal `0.95`) biar ukuran mendekati target tapi gambar nggak kelewat burik.
+- PNG di Canvas nggak ngaruh ke parameter kualitas. Jadi kalau PNG (atau foto lain yang sudah di kualitas paling rendah) masih di atas target, dimensinya dikecilkan bertahap (faktor `0.85x`, berhenti kalau sisi terpanjang di bawah `320 px`).
+- Konversi gambar transparan ke JPG otomatis dikasih latar putih (`#FFFFFF`) biar nggak jadi hitam.
+- Orientasi foto HP dibaca lewat `createImageBitmap` dengan opsi `from-image` (fallback ke elemen `<img>` biasa kalau gagal).
+- Di JSZip pakai mode `STORE` karena JPG, PNG, dan WebP aslinya sudah terkompresi, jadi jauh lebih cepat dibungkus.
+- Kalau ada nama file yang sama di dalam ZIP, otomatis dikasih akhiran `-2`, `-3`, dst. biar nggak saling menimpa.
 
-## Struktur Proyek
+## Kekurangan saat ini
 
-```text
-.
-├── index.html          # Kerangka antarmuka dan pemuatan script lokal
-├── style.css           # Tata letak responsif (Flexbox & Grid)
-├── script.js           # Filter upload, binary search, Canvas, & ekspor ZIP
-├── vendor/
-│   └── jszip.min.js    # Library JSZip lokal untuk operasi offline
-├── screenshots/        # Folder tangkapan layar aplikasi (opsional)
-└── README.md
-```
+- File `.heic` / `.heif` belum didukung.
+- Kalau antrean lebih dari 25 file, browser bisa terasa berat karena semuanya jalan di tab lokal (ada peringatan di layar).
+- Kalau target KB terlalu kecil buat gambar tertentu, aplikasi bakal kasih hasil paling kecil yang bisa dicapai dan jujur ngasih tahu kalau targetnya belum tembus.
 
-## Lisensi Library Pihak Ketiga
+## Isi folder
 
-Fitur arsip ZIP menggunakan [JSZip](https://github.com/Stuk/jszip) yang disertakan secara lokal di `vendor/jszip.min.js`.
+- `index.html` - tampilan utama
+- `style.css` - layout dan styling
+- `script.js` - filter file, kompresi Canvas, rename, dan ekspor ZIP
+- `vendor/jszip.min.js` - library [JSZip](https://github.com/Stuk/jszip) lokal buat ekspor ZIP offline

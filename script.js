@@ -1,9 +1,13 @@
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-const items = []; // menyimpan { file, url }
+const EXT_MAP = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const items = []; // menyimpan { file, url, result, error }
+let isProcessing = false;
 
 const dropZone = document.getElementById('dropZone');
 const fileInput = document.getElementById('fileInput');
 const targetKbInput = document.getElementById('targetKbInput');
+const formatSelect = document.getElementById('formatSelect');
+const stripExifCheckbox = document.getElementById('stripExifCheckbox');
 const presetBtns = document.querySelectorAll('.preset-btn');
 const processBtn = document.getElementById('processBtn');
 const resetBtn = document.getElementById('resetBtn');
@@ -12,7 +16,6 @@ const previewList = document.getElementById('previewList');
 
 const formatKB = (bytes) => `${(bytes / 1024).toFixed(1)} KB`;
 
-// Sinkronkan tombol preset dengan input angka target KB
 presetBtns.forEach((btn) => {
   btn.addEventListener('click', () => {
     targetKbInput.value = btn.dataset.kb;
@@ -24,8 +27,11 @@ targetKbInput.addEventListener('input', () => {
   presetBtns.forEach((b) => b.classList.toggle('active', b.dataset.kb === targetKbInput.value));
 });
 
-// Filter tipe file: wajib karena drag-and-drop melewati atribut accept HTML
 function addFiles(fileList) {
+  if (isProcessing) {
+    statusText.textContent = 'Tunggu proses selesai dulu sebelum menambah gambar.';
+    return;
+  }
   const rejected = [];
   for (const file of fileList) {
     const name = file.name.toLowerCase();
@@ -38,7 +44,7 @@ function addFiles(fileList) {
       rejected.push(`${file.name} (bukan JPG/PNG/WebP)`);
       continue;
     }
-    items.push({ file, url: URL.createObjectURL(file) });
+    items.push({ file, url: URL.createObjectURL(file), result: null, error: null });
   }
 
   const notes = [];
@@ -49,32 +55,254 @@ function addFiles(fileList) {
   renderList();
 }
 
-// Pakai createElement + textContent agar nama file aneh tidak dianggap kode HTML
+// --- TAHAP 2: Mesin Kompresi Canvas & Binary Search ---
+
+function canvasToBlob(canvas, mimeType, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error('Gagal membuat file gambar.'))),
+      mimeType,
+      quality
+    );
+  });
+}
+
+async function loadImageSource(file) {
+  // Prioritaskan createImageBitmap agar orientasi foto potret dari HP tetap benar
+  if ('createImageBitmap' in window) {
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return { source: bmp, width: bmp.width, height: bmp.height, close: () => bmp.close() };
+    } catch (_) {
+      // Fallback ke <img> bila browser gagal decode lewat createImageBitmap
+    }
+  }
+  const tmpUrl = URL.createObjectURL(file);
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve({
+      source: img,
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+      close: () => URL.revokeObjectURL(tmpUrl),
+    });
+    img.onerror = () => {
+      URL.revokeObjectURL(tmpUrl);
+      reject(new Error(`Gagal membaca gambar: ${file.name}`));
+    };
+    img.src = tmpUrl;
+  });
+}
+
+function drawToCanvas(source, width, height, fillWhite) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Browser gagal menyiapkan Canvas 2D.');
+  if (fillWhite) {
+    // Isi latar putih agar PNG transparan yang diubah ke JPG tidak jadi hitam
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+  }
+  ctx.drawImage(source, 0, 0, width, height);
+  return canvas;
+}
+
+async function binarySearchQuality(canvas, mimeType, targetBytes, maxIter = 7) {
+  const highBlob = await canvasToBlob(canvas, mimeType, 0.95);
+  if (highBlob.size <= targetBytes) {
+    return { blob: highBlob, minBlob: highBlob, quality: 0.95, iterations: 1, hitTarget: true };
+  }
+
+  let low = 0.10;
+  let high = 0.95;
+  let bestBlob = null;
+  let bestQuality = low;
+  let minBlob = highBlob;
+  let iterations = 1;
+
+  for (let i = 0; i < maxIter; i++) {
+    const mid = (low + high) / 2;
+    const blob = await canvasToBlob(canvas, mimeType, mid);
+    iterations++;
+    if (blob.size < minBlob.size) minBlob = blob;
+
+    if (blob.size <= targetBytes) {
+      if (!bestBlob || blob.size > bestBlob.size) {
+        bestBlob = blob;
+        bestQuality = mid;
+      }
+      low = mid; // Masih muat, coba kualitas lebih tajam
+      if (blob.size >= targetBytes * 0.92) break; // Early exit
+    } else {
+      high = mid; // Masih kegedean, turunkan batas atas
+    }
+  }
+  return { blob: bestBlob, minBlob, quality: bestQuality, iterations, hitTarget: Boolean(bestBlob) };
+}
+
+async function compressFile(file, targetBytes, outputFormat, stripExif) {
+  const targetMime = outputFormat === 'original' ? file.type : outputFormat;
+  const sameFormat = targetMime === file.type;
+
+  // Pre-check: pakai file asli jika sudah <= target, format sama, & EXIF tidak wajib dihapus
+  if (file.size <= targetBytes && sameFormat && !stripExif) {
+    return { blob: file, mimeType: file.type, hitTarget: true, exifStripped: false, note: 'Pakai file asli' };
+  }
+
+  const img = await loadImageSource(file);
+  try {
+    const fillWhite = targetMime === 'image/jpeg';
+    let smallest = null;
+    let totalIter = 0;
+
+    // Coba ukuran asli dulu (attempt 0), lalu downscale 0.85x maksimal 5 kali
+    for (let attempt = 0; attempt <= 5; attempt++) {
+      const factor = Math.pow(0.85, attempt);
+      const w = Math.max(1, Math.round(img.width * factor));
+      const h = Math.max(1, Math.round(img.height * factor));
+      if (attempt > 0 && Math.max(w, h) < 320) break;
+
+      const canvas = drawToCanvas(img.source, w, h, fillWhite);
+
+      if (targetMime === 'image/png') {
+        // PNG lossless: nilai quality diabaikan browser, langsung cek ukuran/downscale
+        const blob = await canvasToBlob(canvas, targetMime);
+        totalIter++;
+        if (!smallest || blob.size < smallest.size) smallest = blob;
+        if (blob.size <= targetBytes) {
+          return {
+            blob, mimeType: blob.type || targetMime, hitTarget: true, exifStripped: true,
+            note: attempt > 0 ? `PNG dikecilkan ke ${w}x${h} px` : 'PNG (lossless)',
+          };
+        }
+      } else {
+        const res = await binarySearchQuality(canvas, targetMime, targetBytes, 7);
+        totalIter += res.iterations;
+        if (!smallest || res.minBlob.size < smallest.size) smallest = res.minBlob;
+        if (res.hitTarget) {
+          const extra = attempt > 0 ? `, ${w}x${h} px` : '';
+          return {
+            blob: res.blob, mimeType: res.blob.type || targetMime, hitTarget: true, exifStripped: true,
+            note: `q=${Math.round(res.quality * 100)}% (${totalIter}x encode${extra})`,
+          };
+        }
+      }
+    }
+
+    return {
+      blob: smallest, mimeType: smallest.type || targetMime, hitTarget: false, exifStripped: true,
+      note: 'Target terlalu kecil — hasil terkecil tercapai',
+    };
+  } finally {
+    img.close();
+  }
+}
+
+function makeDownloadName(originalName, mimeType) {
+  const base = originalName.replace(/\.[^.]+$/, '');
+  const ext = EXT_MAP[mimeType] || 'jpg';
+  return `${base}-kompres.${ext}`;
+}
+
 function renderList() {
   previewList.textContent = '';
   for (const it of items) {
     const card = document.createElement('div');
-    card.style.cssText = 'display:flex;align-items:center;gap:12px;border:1px solid #e5e7eb;padding:8px 12px;border-radius:8px;';
+    card.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #e5e7eb;padding:8px 12px;border-radius:8px;flex-wrap:wrap;';
+
+    const left = document.createElement('div');
+    left.style.cssText = 'display:flex;align-items:center;gap:12px;min-width:0;flex:1;';
     const img = document.createElement('img');
     img.src = it.url;
     img.alt = it.file.name;
-    img.style.cssText = 'width:48px;height:48px;object-fit:cover;border-radius:6px;';
+    img.style.cssText = 'width:48px;height:48px;object-fit:cover;border-radius:6px;flex-shrink:0;';
+
     const info = document.createElement('div');
     const title = document.createElement('strong');
     title.textContent = it.file.name;
-    const size = document.createElement('small');
-    size.textContent = ` — ${formatKB(it.file.size)}`;
-    info.append(title, size);
-    card.append(img, info);
+    const meta = document.createElement('div');
+    meta.style.cssText = 'font-size:0.85rem;color:#4b5563;';
+    if (it.error) {
+      meta.textContent = `Gagal: ${it.error}`;
+      meta.style.color = '#b91c1c';
+    } else if (it.result) {
+      const pct = it.file.size > 0
+        ? (((it.result.blob.size - it.file.size) / it.file.size) * 100).toFixed(1)
+        : '0.0';
+      const sign = Number(pct) > 0 ? '+' : '';
+      meta.textContent = `${formatKB(it.file.size)} → ${formatKB(it.result.blob.size)} (${sign}${pct}%) | ${it.result.note}`;
+    } else {
+      meta.textContent = `Asli: ${formatKB(it.file.size)}`;
+    }
+    info.append(title, meta);
+
+    if (it.result && it.result.exifStripped) {
+      const badge = document.createElement('small');
+      badge.textContent = 'EXIF dibersihkan';
+      badge.style.cssText = 'display:inline-block;margin-top:2px;background:#dcfce7;color:#166534;padding:1px 6px;border-radius:4px;font-size:0.75rem;';
+      info.append(badge);
+    }
+
+    left.append(img, info);
+    card.append(left);
+
+    if (it.result) {
+      const link = document.createElement('a');
+      link.href = it.result.url;
+      link.download = makeDownloadName(it.file.name, it.result.mimeType);
+      link.textContent = 'Unduh';
+      link.style.cssText = 'background:#2563eb;color:#fff;padding:6px 12px;border-radius:6px;text-decoration:none;font-size:0.85rem;font-weight:600;';
+      card.append(link);
+    }
     previewList.append(card);
   }
-  processBtn.disabled = items.length === 0;
-  resetBtn.disabled = items.length === 0;
+  processBtn.disabled = isProcessing || items.length === 0;
+  resetBtn.disabled = isProcessing || items.length === 0;
 }
+
+processBtn.addEventListener('click', async () => {
+  if (isProcessing || items.length === 0) return;
+  const targetKb = Number(targetKbInput.value);
+  if (!Number.isFinite(targetKb) || targetKb < 20 || targetKb > 5000) {
+    statusText.textContent = 'Target KB harus antara 20 sampai 5000.';
+    return;
+  }
+
+  const targetBytes = targetKb * 1024;
+  isProcessing = true;
+  renderList();
+  let okCount = 0;
+  let missCount = 0;
+
+  try {
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      statusText.textContent = `Memproses ${i + 1} dari ${items.length}: ${it.file.name}...`;
+      if (it.result) URL.revokeObjectURL(it.result.url);
+      it.result = null;
+      it.error = null;
+      try {
+        const res = await compressFile(it.file, targetBytes, formatSelect.value, stripExifCheckbox.checked);
+        it.result = { ...res, url: URL.createObjectURL(res.blob) };
+        if (res.hitTarget) okCount++; else missCount++;
+      } catch (err) {
+        it.error = err.message;
+      }
+      renderList();
+    }
+    const extra = missCount > 0 ? ` (${missCount} belum tembus target)` : '';
+    statusText.textContent = `Selesai: ${okCount}/${items.length} sesuai target ${targetKb} KB${extra}.`;
+  } finally {
+    isProcessing = false;
+    renderList();
+  }
+});
 
 fileInput.addEventListener('change', (e) => {
   addFiles(e.target.files);
-  fileInput.value = ''; // agar file yang sama bisa dipilih ulang setelah reset
+  fileInput.value = '';
 });
 dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
 dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
@@ -84,7 +312,11 @@ dropZone.addEventListener('drop', (e) => {
   addFiles(e.dataTransfer.files);
 });
 resetBtn.addEventListener('click', () => {
-  items.forEach((it) => URL.revokeObjectURL(it.url)); // bebaskan memori pratinjau
+  if (isProcessing) return;
+  items.forEach((it) => {
+    URL.revokeObjectURL(it.url);
+    if (it.result) URL.revokeObjectURL(it.result.url);
+  });
   items.length = 0;
   statusText.textContent = 'Daftar dibersihkan.';
   renderList();

@@ -7,9 +7,11 @@ const dropZone = document.getElementById('dropZone');
 const fileInput = document.getElementById('fileInput');
 const targetKbInput = document.getElementById('targetKbInput');
 const formatSelect = document.getElementById('formatSelect');
+const prefixInput = document.getElementById('prefixInput');
 const stripExifCheckbox = document.getElementById('stripExifCheckbox');
 const presetBtns = document.querySelectorAll('.preset-btn');
 const processBtn = document.getElementById('processBtn');
+const downloadZipBtn = document.getElementById('downloadZipBtn');
 const resetBtn = document.getElementById('resetBtn');
 const statusText = document.getElementById('statusText');
 const previewList = document.getElementById('previewList');
@@ -25,6 +27,10 @@ presetBtns.forEach((btn) => {
 
 targetKbInput.addEventListener('input', () => {
   presetBtns.forEach((b) => b.classList.toggle('active', b.dataset.kb === targetKbInput.value));
+});
+
+prefixInput.addEventListener('input', () => {
+  if (items.some((it) => it.result)) renderList();
 });
 
 function addFiles(fileList) {
@@ -55,7 +61,7 @@ function addFiles(fileList) {
   renderList();
 }
 
-// --- TAHAP 2: Mesin Kompresi Canvas & Binary Search ---
+// --- Mesin Kompresi Canvas & Binary Search ---
 
 function canvasToBlob(canvas, mimeType, quality) {
   return new Promise((resolve, reject) => {
@@ -68,7 +74,6 @@ function canvasToBlob(canvas, mimeType, quality) {
 }
 
 async function loadImageSource(file) {
-  // Prioritaskan createImageBitmap agar orientasi foto potret dari HP tetap benar
   if ('createImageBitmap' in window) {
     try {
       const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -101,7 +106,6 @@ function drawToCanvas(source, width, height, fillWhite) {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Browser gagal menyiapkan Canvas 2D.');
   if (fillWhite) {
-    // Isi latar putih agar PNG transparan yang diubah ke JPG tidak jadi hitam
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, width, height);
   }
@@ -133,10 +137,10 @@ async function binarySearchQuality(canvas, mimeType, targetBytes, maxIter = 7) {
         bestBlob = blob;
         bestQuality = mid;
       }
-      low = mid; // Masih muat, coba kualitas lebih tajam
-      if (blob.size >= targetBytes * 0.92) break; // Early exit
+      low = mid;
+      if (blob.size >= targetBytes * 0.92) break;
     } else {
-      high = mid; // Masih kegedean, turunkan batas atas
+      high = mid;
     }
   }
   return { blob: bestBlob, minBlob, quality: bestQuality, iterations, hitTarget: Boolean(bestBlob) };
@@ -157,7 +161,6 @@ async function compressFile(file, targetBytes, outputFormat, stripExif) {
     let smallest = null;
     let totalIter = 0;
 
-    // Coba ukuran asli dulu (attempt 0), lalu downscale 0.85x maksimal 5 kali
     for (let attempt = 0; attempt <= 5; attempt++) {
       const factor = Math.pow(0.85, attempt);
       const w = Math.max(1, Math.round(img.width * factor));
@@ -167,7 +170,6 @@ async function compressFile(file, targetBytes, outputFormat, stripExif) {
       const canvas = drawToCanvas(img.source, w, h, fillWhite);
 
       if (targetMime === 'image/png') {
-        // PNG lossless: nilai quality diabaikan browser, langsung cek ukuran/downscale
         const blob = await canvasToBlob(canvas, targetMime);
         totalIter++;
         if (!smallest || blob.size < smallest.size) smallest = blob;
@@ -200,15 +202,56 @@ async function compressFile(file, targetBytes, outputFormat, stripExif) {
   }
 }
 
-function makeDownloadName(originalName, mimeType) {
-  const base = originalName.replace(/\.[^.]+$/, '');
+// --- TAHAP 3: Sanitasi Prefix, Deduplikasi Nama, & Ekspor ZIP ---
+
+function sanitizePrefix(raw) {
+  return raw
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function makeDownloadName(originalName, mimeType, index, totalCount, prefix) {
   const ext = EXT_MAP[mimeType] || 'jpg';
+  if (prefix) {
+    const padLen = Math.max(2, String(totalCount).length);
+    const num = String(index + 1).padStart(padLen, '0');
+    return `${prefix}-${num}.${ext}`;
+  }
+  const rawBase = originalName.replace(/\.[^.]+$/, '').replace(/[/\\<>:"|?*]/g, '-').trim();
+  const base = rawBase || 'gambar';
   return `${base}-kompres.${ext}`;
+}
+
+function getUniqueName(name, usedNames) {
+  if (!usedNames.has(name)) {
+    usedNames.add(name);
+    return name;
+  }
+  const dotIdx = name.lastIndexOf('.');
+  const stem = dotIdx > 0 ? name.slice(0, dotIdx) : name;
+  const ext = dotIdx > 0 ? name.slice(dotIdx) : '';
+  let counter = 2;
+  let candidate = `${stem}-${counter}${ext}`;
+  while (usedNames.has(candidate)) {
+    counter++;
+    candidate = `${stem}-${counter}${ext}`;
+  }
+  usedNames.add(candidate);
+  return candidate;
 }
 
 function renderList() {
   previewList.textContent = '';
+  const prefix = sanitizePrefix(prefixInput.value);
+  const totalReady = items.filter((it) => it.result).length;
+  let readyIdx = 0;
+  const usedNames = new Set();
+
   for (const it of items) {
+    let downloadName = '';
     const card = document.createElement('div');
     card.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #e5e7eb;padding:8px 12px;border-radius:8px;flex-wrap:wrap;';
 
@@ -228,11 +271,14 @@ function renderList() {
       meta.textContent = `Gagal: ${it.error}`;
       meta.style.color = '#b91c1c';
     } else if (it.result) {
+      const rawName = makeDownloadName(it.file.name, it.result.mimeType, readyIdx++, totalReady, prefix);
+      downloadName = getUniqueName(rawName, usedNames);
       const pct = it.file.size > 0
         ? (((it.result.blob.size - it.file.size) / it.file.size) * 100).toFixed(1)
         : '0.0';
       const sign = Number(pct) > 0 ? '+' : '';
-      meta.textContent = `${formatKB(it.file.size)} → ${formatKB(it.result.blob.size)} (${sign}${pct}%) | ${it.result.note}`;
+      const nameInfo = prefix ? ` | ${downloadName}` : '';
+      meta.textContent = `${formatKB(it.file.size)} → ${formatKB(it.result.blob.size)} (${sign}${pct}%) | ${it.result.note}${nameInfo}`;
     } else {
       meta.textContent = `Asli: ${formatKB(it.file.size)}`;
     }
@@ -251,14 +297,16 @@ function renderList() {
     if (it.result) {
       const link = document.createElement('a');
       link.href = it.result.url;
-      link.download = makeDownloadName(it.file.name, it.result.mimeType);
+      link.download = downloadName;
       link.textContent = 'Unduh';
       link.style.cssText = 'background:#2563eb;color:#fff;padding:6px 12px;border-radius:6px;text-decoration:none;font-size:0.85rem;font-weight:600;';
       card.append(link);
     }
     previewList.append(card);
   }
+
   processBtn.disabled = isProcessing || items.length === 0;
+  downloadZipBtn.disabled = isProcessing || totalReady === 0;
   resetBtn.disabled = isProcessing || items.length === 0;
 }
 
@@ -294,6 +342,51 @@ processBtn.addEventListener('click', async () => {
     }
     const extra = missCount > 0 ? ` (${missCount} belum tembus target)` : '';
     statusText.textContent = `Selesai: ${okCount}/${items.length} sesuai target ${targetKb} KB${extra}.`;
+  } finally {
+    isProcessing = false;
+    renderList();
+  }
+});
+
+downloadZipBtn.addEventListener('click', async () => {
+  const readyItems = items.filter((it) => it.result);
+  if (isProcessing || readyItems.length === 0) return;
+  if (typeof JSZip === 'undefined') {
+    statusText.textContent = 'Library JSZip gagal dimuat. Pastikan vendor/jszip.min.js ada.';
+    return;
+  }
+
+  isProcessing = true;
+  renderList();
+  statusText.textContent = `Menyusun ZIP berisi ${readyItems.length} file...`;
+
+  try {
+    const zip = new JSZip();
+    const prefix = sanitizePrefix(prefixInput.value);
+    const usedNames = new Set();
+
+    readyItems.forEach((it, i) => {
+      const rawName = makeDownloadName(it.file.name, it.result.mimeType, i, readyItems.length, prefix);
+      const uniqueName = getUniqueName(rawName, usedNames);
+      zip.file(uniqueName, it.result.blob);
+    });
+
+    // Pakai STORE agar ZIP instan: JPG/PNG/WebP sudah terkompresi
+    const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+    const zipUrl = URL.createObjectURL(zipBlob);
+    const zipName = prefix ? `${prefix}-siap-upload.zip` : 'siap-upload-kb.zip';
+
+    const a = document.createElement('a');
+    a.href = zipUrl;
+    a.download = zipName;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(zipUrl), 1000);
+
+    statusText.textContent = `ZIP selesai dibuat: ${zipName} (${readyItems.length} file, ${formatKB(zipBlob.size)}).`;
+  } catch (err) {
+    statusText.textContent = `Gagal membuat ZIP: ${err.message}`;
   } finally {
     isProcessing = false;
     renderList();

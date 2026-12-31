@@ -20,7 +20,7 @@ select {
 }
 
 .container {
-  max-width: 760px;
+  max-width: 860px;
   margin: 0 auto;
   background: #ffffff;
   border: 1px solid #e5e7eb;
@@ -83,7 +83,7 @@ header p {
 /* Panel pengaturan: otomatis turun ke bawah di layar sempit */
 .controls {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 16px;
   margin-bottom: 20px;
 }
@@ -185,4 +185,21 @@ header p {
 .preview-list {
   display: grid;
   gap: 10px;
+}
+
+#downloadZipBtn {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+#downloadZipBtn:disabled {
+  background: #e5e7eb;
+  border-color: #e5e7eb;
+  color: #9ca3af;
+  cursor: not-allowed;
+}
+
+.preset-btn {
+  white-space: nowrap;
 }
